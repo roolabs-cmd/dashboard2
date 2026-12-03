@@ -378,6 +378,7 @@ a.brief{display:block}
     <div class="chphoto"><div class="chav lg" id="chFAv"></div><div class="btns"><button id="chFPick" type="button">Choose photo</button><button id="chFRm" type="button" hidden>Remove</button></div><input type="file" id="chFFile" accept="image/*" hidden></div>
     <div class="chlab">Name</div><input class="chinput" id="chFName" maxlength="40" autocomplete="off" aria-label="Chat name">
     <div class="chlab">Guest's code</div><input class="chinput" id="chFCode" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Guest code">
+    <label class="chmod"><input type="checkbox" id="chFPickup"><span>Let this person send pickup requests</span></label>
     <label class="chmod"><input type="checkbox" id="chFMod" checked><span>Block inappropriate messages from this guest</span></label>
     <label class="chmod"><input type="checkbox" id="chFEmo"><span>Block certain emojis from this guest</span></label>
     <div class="chemo" id="chFEmoBox" hidden>
@@ -390,10 +391,25 @@ a.brief{display:block}
     <div class="cherr" id="chFErr" role="alert"></div>
     <button class="chsave" id="chFSave" type="button">Save</button>
   </section>
+  <section id="chPick" hidden>
+    <div class="head"><button class="back" id="pkBack" type="button" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><div class="place">Pickups</div><div class="sp"></div>
+      <button class="ibtn" id="pkAvail" type="button" hidden>Available</button>
+      <button class="ibtn pri" id="pkNew" type="button" hidden>New</button></div>
+    <div class="chitems" id="pkItems"></div>
+    <div class="pkform" id="pkForm" hidden>
+      <div class="chlab">Pickup location</div><input class="chinput" id="pkLoc" maxlength="200" autocomplete="off" placeholder="Restaurant name and address" aria-label="Pickup location">
+      <div class="chlab">What was ordered</div><textarea class="chinput" id="pkWhat" rows="3" maxlength="1000" aria-label="What was ordered"></textarea>
+      <div class="chlab">Pickup time</div><input class="chinput" id="pkWhen" type="datetime-local" aria-label="Pickup time">
+      <div class="chlab">Order number (optional)</div><input class="chinput" id="pkOrder" maxlength="80" autocomplete="off" aria-label="Order number">
+      <div class="chlab">Tracking link (optional)</div><input class="chinput" id="pkUrl" type="url" maxlength="500" autocomplete="off" aria-label="Tracking link">
+      <div class="cherr" id="pkErr" role="alert"></div>
+      <button class="chsave" id="pkSend" type="button">Send request</button>
+    </div>
+  </section>
   <section id="chConv" hidden>
     <div class="head"><button class="back" id="chBack" type="button" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
       <div class="chav" id="chAv"></div><div class="chtitle"><div class="place" id="chTitle"></div><div class="chstate" id="chState"></div></div><div class="sp"></div>
-      <button class="ibtn" id="chEdit" type="button" hidden>Edit</button><button class="ibtn" id="chOutG" type="button" hidden>Sign out</button></div>
+      <button class="ibtn" id="chEdit" type="button" hidden>Edit</button><button class="ibtn pri" id="chPickBtn" type="button" hidden>Pickup</button><button class="ibtn" id="chOutG" type="button" hidden>Sign out</button></div>
     <div class="chmsgs" id="chMsgs" aria-live="polite"></div>
     <form class="chbar" id="chBar"><textarea class="chinput" id="chIn" rows="1" maxlength="2000" placeholder="Message" aria-label="Message"></textarea>
       <button class="chsend" id="chSend" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7z"/></svg></button></form>
@@ -422,6 +438,7 @@ a.brief{display:block}
 <script src="brief.js"></script>
 <script src="todo.js"></script>
 <script src="music.js"></script>
+<script src="pickup.js"></script>
 <script src="chat.js"></script>
 </body>
 </html>

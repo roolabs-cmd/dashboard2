@@ -56,3 +56,27 @@
 .chsend svg{width:22px;height:22px;stroke:#1a1613;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .chsend[disabled]{opacity:.45}
 .chtitle{display:flex;flex-direction:column;min-width:0}
+
+/* Pickups */
+.pkform{display:flex;flex-direction:column;gap:12px;overflow-y:auto;min-height:0;flex:1}
+.pkform[hidden],#pkItems[hidden],#chat .head .ibtn[hidden]{display:none}
+.pkform .chinput{color-scheme:dark;resize:none;flex:none}
+.pkcard{background:var(--card);border-radius:26px;padding:14px 18px;display:flex;flex-direction:column;gap:6px;flex:none}
+.pktop{display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
+.pktop .nm{font-size:18px;font-weight:500;overflow-wrap:anywhere;min-width:0}
+.pktag{flex:none;border-radius:99px;padding:3px 10px;font-size:13px;background:var(--bg);color:var(--muted)}
+.pktag.pending,.pktag.accepted,.pktag.picked_up{color:var(--accent)}
+.pktag.declined{color:#ff8a7a}
+.pkitems{white-space:pre-wrap;overflow-wrap:anywhere;font-size:16px;line-height:1.4}
+.pklink{color:var(--accent);text-decoration:underline;font-size:15px;align-self:flex-start}
+.pkacts{display:flex;gap:8px;margin-top:4px}
+.pkacts button{flex:1;background:var(--bg);border-radius:99px;padding:11px;font-size:15px}
+.pkacts button.pri{background:var(--accent);color:#1a1613;font-weight:500}
+.pkacts button[disabled]{opacity:.5}
+.pklinks{display:flex;gap:18px;flex-wrap:wrap}
+.pkreply{font-size:15px;color:#ff8a7a;overflow-wrap:anywhere}
+.pkcost{font-size:16px;color:var(--accent)}
+.pkcost.paid{color:var(--muted)}
+.pkedit{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.pknote{background:var(--card);border-radius:99px;padding:10px 16px;text-align:center;font-size:15px;flex:none}
+#chat .head .ibtn[disabled]{opacity:.45}

@@ -12,6 +12,11 @@ import { db, json, safeEqual } from "../../lib/shared.js";
 //                      choose which emojis are blocked
 //   GET  ?op=messages  &chat=&before=|after=&limit= -> messages, oldest first
 //   POST ?op=send      {chat, text}                 -> text only; admin and guest
+//   GET  ?op=pickups                                -> pickup requests (admin: everyone's; guest: their own)
+//   POST ?op=pickup_create {location, items, pickup_at, order_number?, tracking_url?}       -> guest with pickup on
+//   POST ?op=pickup_status {id, status, reply?}     -> admin: accept/decline/picked up/delivered (reply = decline reason); guest: cancel
+//   POST ?op=pickup_money  {id, cost?, paid?}       -> admin only: what the order cost and whether it's been paid back
+//   POST ?op=pickup_available {available}           -> admin only: whether new pickup requests are being taken
 //
 // Messages are only ever added, never edited or deleted, and only plain text is accepted.
 
@@ -23,7 +28,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ADMIN_TTL = 14 * 86400, GUEST_TTL = 90 * 86400;     // how long a login lasts, in seconds
 const FAIL_LIMIT = 8, FAIL_WINDOW_MS = 15 * 60 * 1000;    // wrong codes allowed per visitor per window
 const SEND_LIMIT = 30;                                    // messages per person per minute
-const CHAT_COLS = "id,name,photo,rt,code_ver,moderate,block_emoji,blocked_emojis,created_at";
+const CHAT_COLS = "*";   // only the fields picked in chatOut() ever reach the browser
+const PICKUP_OPEN_LIMIT = 10;                             // unanswered pickup requests allowed per person
+// Which status changes each side may make, keyed by the current status.
+const PICKUP_MOVES = {
+  admin: { pending: ["accepted", "declined"], accepted: ["picked_up", "declined"], picked_up: ["delivered"] },
+  guest: { pending: ["cancelled"] }
+};
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 const fail = (status, message) => { throw new HttpError(status, message); };
@@ -33,7 +44,8 @@ const bad = (message, status = 400) => json({ error: message }, status);
 function must(error) {
   if (!error) return;
   console.error("chat db error", error.code, error.message);
-  if (error.code === "42P01" || error.code === "PGRST205") fail(503, "Chat isn't set up yet. Run supabase/chat.sql in Supabase.");
+  if (error.code === "42P01" || error.code === "PGRST205") fail(503, "Chat isn't set up yet. Run supabase/chat.sql and supabase/pickup.sql in Supabase.");
+  if (error.code === "42703" || error.code === "PGRST204") fail(503, "Pickups aren't set up yet. Run supabase/pickup.sql in Supabase.");
   fail(500, "Something went wrong. Try again.");
 }
 
@@ -145,13 +157,72 @@ const hasBlockedEmoji = (text, list) => {
   const flat = flatten(text);
   return (list || []).some((e) => { const f = flatten(e); return f && flat.includes(f); });
 };
+// ---------- pickup requests ----------
+function cleanLine(v, max, label, required) {
+  const t = String(v == null ? "" : v).replace(/[\u0000-\u001F\u007F]/g, " ").trim();
+  if (!t && required) fail(400, "Add the " + label);
+  if (len(t) > max) fail(400, "The " + label + " is too long");
+  return t || null;
+}
+function cleanWhen(v) {
+  const ms = Date.parse(String(v || ""));
+  if (!ms) fail(400, "Pick a pickup time");
+  if (ms < Date.now() - 3600000) fail(400, "That pickup time has passed");
+  if (ms > Date.now() + 60 * 86400000) fail(400, "Pick a time within the next 60 days");
+  return new Date(ms).toISOString();
+}
+function cleanUrl(v) {
+  const t = cleanLine(v, 500, "tracking link", false);
+  if (!t) return null;
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(t) ? t : "https://" + t);
+    if (u.protocol === "https:" || u.protocol === "http:") return u.href;
+  } catch (e) { /* handled below */ }
+  fail(400, "That tracking link isn't a web address");
+}
+function cleanCost(v) {
+  if (v === null || v === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 100000) fail(400, "Enter the cost as a number");
+  return Math.round(n * 100) / 100;
+}
+async function isAvailable(sb) {
+  const { data, error } = await sb.from("pickup_settings").select("available").eq("id", 1).maybeSingle();
+  must(error);
+  return !data || data.available !== false;
+}
+async function findPickup(s, sb, id) {
+  if (!Number.isSafeInteger(id)) fail(400, "Missing request");
+  const { data, error } = await sb.from("pickup_requests").select("*").eq("id", id).maybeSingle();
+  must(error);
+  if (!data || (s.role === "guest" && data.chat_id !== s.chat.id)) fail(404, "Request not found");
+  return data;
+}
+async function pingChat(env, ctx, sb, id) {
+  const { data } = await sb.from("chats").select("rt").eq("id", id).maybeSingle();
+  if (data) ping(env, ctx, data.rt);
+}
+// Money still owed: priced, not yet paid, and not called off.
+async function amountOwed(s, sb) {
+  let query = sb.from("pickup_requests").select("cost,status").eq("paid", false);
+  if (s.role === "guest") query = query.eq("chat_id", s.chat.id);
+  const { data, error } = await query.limit(1000);
+  must(error);
+  return data.filter((p) => p.status !== "declined" && p.status !== "cancelled").reduce((sum, p) => sum + Math.round(Number(p.cost || 0) * 100), 0) / 100;
+}
+const pickupOut = (p) => ({
+  reply: p.reply || null, cost: p.cost == null ? null : Number(p.cost), paid: p.paid === true,
+  id: p.id, chat: p.chat_id, location: p.location, items: p.items, pickup_at: p.pickup_at,
+  order_number: p.order_number || null, tracking_url: p.tracking_url || null, status: p.status, at: p.created_at
+});
+
 const intParam =(v) => (v !== null && /^\d{1,15}$/.test(v) ? Number(v) : null);
 const admin = (s) => { if (s.role !== "admin") fail(403, "Only the admin can do that"); };
 
 // ---------- shapes sent to the browser ----------
 // The moderation and emoji settings are only sent to the admin; the guest is never told what is being checked.
 const chatOut = (c, forAdmin) => ({
-  id: c.id, name: c.name, photo: c.photo || null, rt: c.rt, created_at: c.created_at,
+  id: c.id, name: c.name, photo: c.photo || null, rt: c.rt, created_at: c.created_at, pickup: c.pickup === true,
   ...(forAdmin ? { moderate: c.moderate !== false, block_emoji: c.block_emoji === true, blocked_emojis: c.blocked_emojis || [] } : {})
 });
 const msgOut = (m) => ({ id: m.id, sender: m.sender, body: m.body, at: m.created_at });
@@ -235,7 +306,7 @@ async function chatFor(s, sb, id) {
 async function handle(req, env, ctx) {
   if (!env.CHAT_SECRET || String(env.CHAT_SECRET).length < 16) fail(503, "Chat isn't set up yet. Add CHAT_SECRET (16+ characters) in Cloudflare.");
   const url = new URL(req.url), op = url.searchParams.get("op") || "", q = url.searchParams;
-  const posts = ["login", "create", "update", "send"], gets = ["me", "chats", "messages"];
+  const posts = ["login", "create", "update", "send", "pickup_create", "pickup_status", "pickup_money", "pickup_available"], gets = ["me", "chats", "messages", "pickups"];
   if (!posts.includes(op) && !gets.includes(op)) fail(404, "Not found");
   if (req.method !== (posts.includes(op) ? "POST" : "GET")) fail(405, "Method not allowed");
 
@@ -250,7 +321,7 @@ async function handle(req, env, ctx) {
 
     case "chats": {
       admin(s);
-      const { data, error } = await sb.from("chats").select("id,name,photo,rt,moderate,block_emoji,blocked_emojis,created_at").order("created_at", { ascending: true });
+      const { data, error } = await sb.from("chats").select(CHAT_COLS).order("created_at", { ascending: true });
       must(error);
       const rows = await Promise.all(data.map(async (c) => {
         const r = await sb.from("chat_messages").select("id,sender,body,created_at").eq("chat_id", c.id).order("id", { ascending: false }).limit(1);
@@ -266,6 +337,7 @@ async function handle(req, env, ctx) {
       admin(s);
       const b = await readBody(req);
       const row = { name: cleanName(b.name), photo: b.photo == null ? null : cleanPhoto(b.photo), rt: randHex(24) };
+      if ("pickup" in b) row.pickup = cleanFlag(b.pickup);
       if ("moderate" in b) row.moderate = cleanFlag(b.moderate);
       if ("block_emoji" in b) row.block_emoji = cleanFlag(b.block_emoji);
       if ("blocked_emojis" in b) row.blocked_emojis = cleanEmojiList(b.blocked_emojis);
@@ -283,6 +355,7 @@ async function handle(req, env, ctx) {
       const patch = {};
       if ("name" in b) patch.name = cleanName(b.name);
       if ("photo" in b) patch.photo = cleanPhoto(b.photo);
+      if ("pickup" in b) patch.pickup = cleanFlag(b.pickup);
       if ("moderate" in b) patch.moderate = cleanFlag(b.moderate);
       if ("block_emoji" in b) patch.block_emoji = cleanFlag(b.block_emoji);
       if ("blocked_emojis" in b) patch.blocked_emojis = cleanEmojiList(b.blocked_emojis);
@@ -331,6 +404,76 @@ async function handle(req, env, ctx) {
       must(error);
       ping(env, ctx, chat.rt);
       return json({ message: msgOut(data) });
+    }
+
+    case "pickups": {
+      let query = sb.from("pickup_requests").select("*");
+      if (s.role === "guest") query = query.eq("chat_id", s.chat.id);
+      const { data, error } = await query.order("id", { ascending: false }).limit(100);
+      must(error);
+      return json({ pickups: data.map(pickupOut), available: await isAvailable(sb), owed: await amountOwed(s, sb) });
+    }
+
+    case "pickup_create": {
+      if (s.role !== "guest" || s.chat.pickup !== true) fail(403, "Pickup requests aren't turned on for you");
+      if (!(await isAvailable(sb))) fail(409, "Pickups are unavailable right now");
+      const b = await readBody(req);
+      const row = {
+        chat_id: s.chat.id,
+        location: cleanLine(b.location, 200, "pickup location", true),
+        items: cleanText(b.items || ""),
+        pickup_at: cleanWhen(b.pickup_at),
+        order_number: cleanLine(b.order_number, 80, "order number", false),
+        tracking_url: cleanUrl(b.tracking_url)
+      };
+      if (len(row.items) > 1000) fail(400, "The item list is too long (1000 characters max)");
+      const open = await sb.from("pickup_requests").select("id", { count: "exact", head: true }).eq("chat_id", s.chat.id).eq("status", "pending");
+      must(open.error);
+      if ((open.count || 0) >= PICKUP_OPEN_LIMIT) fail(429, "You have too many requests waiting");
+      // The same per-person filters as chat messages.
+      const words = [row.location, row.items, row.order_number].filter(Boolean).join("\n");
+      if (s.chat.block_emoji === true && hasBlockedEmoji(words, s.chat.blocked_emojis)) fail(422, "That request can't be sent.");
+      if (s.chat.moderate !== false && (await isFlagged(env, words))) fail(422, "That request can't be sent.");
+      const { data, error } = await sb.from("pickup_requests").insert(row).select("*").single();
+      must(error);
+      ping(env, ctx, s.chat.rt);
+      return json({ pickup: pickupOut(data) });
+    }
+
+    case "pickup_status": {
+      const b = await readBody(req);
+      const p = await findPickup(s, sb, b.id);
+      if (!(PICKUP_MOVES[s.role][p.status] || []).includes(b.status)) fail(409, "That request has already changed");
+      const patch = { status: b.status, updated_at: new Date().toISOString() };
+      if (s.role === "admin" && b.status === "declined") patch.reply = cleanLine(b.reply, 200, "reason", false);
+      // Matching on the old status means two quick taps can't both win.
+      const { data, error } = await sb.from("pickup_requests").update(patch)
+        .eq("id", p.id).eq("status", p.status).select("*").maybeSingle();
+      must(error);
+      if (!data) fail(409, "That request has already changed");
+      if (s.role === "admin") await pingChat(env, ctx, sb, data.chat_id);
+      return json({ pickup: pickupOut(data) });
+    }
+
+    case "pickup_money": {
+      admin(s);
+      const b = await readBody(req);
+      const p = await findPickup(s, sb, b.id);
+      const patch = { updated_at: new Date().toISOString() };
+      if ("cost" in b) patch.cost = cleanCost(b.cost);
+      if ("paid" in b) patch.paid = cleanFlag(b.paid);
+      const { data, error } = await sb.from("pickup_requests").update(patch).eq("id", p.id).select("*").single();
+      must(error);
+      await pingChat(env, ctx, sb, data.chat_id);
+      return json({ pickup: pickupOut(data) });
+    }
+
+    case "pickup_available": {
+      admin(s);
+      const available = cleanFlag((await readBody(req)).available);
+      const { error } = await sb.from("pickup_settings").upsert({ id: 1, available });
+      must(error);
+      return json({ available });
     }
   }
   fail(404, "Not found");

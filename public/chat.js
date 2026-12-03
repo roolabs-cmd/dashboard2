@@ -45,7 +45,8 @@
   }
 
   // ---------- small helpers ----------
-  const show = (id) => { ["chLogin", "chList", "chForm", "chConv"].forEach((s) => { $(s).hidden = s !== id; }); };
+  const show = (id) => { ["chLogin", "chList", "chForm", "chConv", "chPick"].forEach((s) => { $(s).hidden = s !== id; }); if (id !== "chPick") pickups.stop(); };
+  const pickups = window.dashPickup({ api, show, toast });
   function avatar(el, name, photo) {
     el.textContent = "";
     if (typeof photo === "string" && photo.startsWith("data:image/")) {
@@ -105,16 +106,20 @@
     }
   }
 
-  function leave() { stopLive(); clearInterval(listTimer); listTimer = 0; }
+  function leave() { pickups.stop(); stopLive(); clearInterval(listTimer); listTimer = 0; }
 
   // ---------- admin: chat list ----------
   async function loadList() {
     try {
       const j = await api("chats");
+      const names = Object.fromEntries(j.chats.map((c) => [c.id, c.name]));
+      const tab = await pickups.tab(j.chats, () => { clearInterval(listTimer); listTimer = 0; pickups.open({ role: "admin", names, back: showList }); });
+      if ($("chList").hidden) return;
       const box = $("chItems"); box.textContent = "";
       if (!j.chats.length) {
-        const d = document.createElement("div"); d.className = "chempty"; d.textContent = "No chats yet. Tap New to make one."; box.appendChild(d); return;
+        const d = document.createElement("div"); d.className = "chempty"; d.textContent = "No chats yet. Tap New to make one."; box.appendChild(d); if (tab) box.prepend(tab); return;
       }
+      if (tab) box.appendChild(tab);
       const seen = seenMap();
       j.chats.forEach((c) => {
         const b = document.createElement("button"); b.type = "button"; b.className = "chrow";
@@ -145,6 +150,7 @@
     $("chFHead").textContent = c ? "Edit chat" : "New chat";
     $("chFName").value = c ? c.name : ""; $("chFCode").value = ""; $("chFErr").textContent = "";
     $("chFMod").checked = c ? c.moderate !== false : true;
+    $("chFPickup").checked = !!(c && c.pickup);
     $("chFEmo").checked = !!(c && c.block_emoji); formEmojis = c ? [...(c.blocked_emojis || [])] : [];
     $("chFEmoAdd").value = ""; $("chFEmoBox").hidden = !$("chFEmo").checked; drawEmoGrid();
     $("chFCode").placeholder = c ? "Leave empty to keep the current code" : "At least 8 characters";
@@ -225,6 +231,7 @@
     try {
       if (formMode === "create") {
         const body = { name, code, moderate: $("chFMod").checked, block_emoji: emoOn, blocked_emojis: formEmojis }; if (formPhoto) body.photo = formPhoto;
+        if ($("chFPickup").checked) body.pickup = true;
         await api("create", { method: "POST", body });
         toast("Chat created"); showList();
       } else {
@@ -232,6 +239,7 @@
         if (name !== formChat.name) body.name = name;
         if (formPhoto !== undefined) body.photo = formPhoto;
         if ($("chFMod").checked !== (formChat.moderate !== false)) body.moderate = $("chFMod").checked;
+        if ($("chFPickup").checked !== (formChat.pickup === true)) body.pickup = $("chFPickup").checked;
         if (emoOn !== (formChat.block_emoji === true)) body.block_emoji = emoOn;
         const was = (formChat.blocked_emojis || []).map(emoKey).sort().join("|"), now = formEmojis.map(emoKey).sort().join("|");
         if (was !== now) body.blocked_emojis = formEmojis;
@@ -257,6 +265,7 @@
     chat = c; msgs = []; more = false;
     clearInterval(listTimer); listTimer = 0;
     paintHead(); $("chEdit").hidden = role !== "admin"; $("chOutG").hidden = role === "admin";
+    $("chPickBtn").hidden = !(role === "guest" && c.pickup);
     $("chState").textContent = ""; $("chIn").value = ""; autoGrow();
     $("chMsgs").textContent = "";
     show("chConv");
@@ -386,6 +395,10 @@
     channel = null; client = null;
   }
   document.addEventListener("visibilitychange", () => { if (!document.hidden && chat && !$("chConv").hidden) fetchNew(); });
+
+  $("chPickBtn").addEventListener("click", () => {
+    stopLive(); pickups.open({ role: "guest", back: () => { show("chConv"); fetchNew(); startLive(); } });
+  });
 
   $("chBack").addEventListener("click", () => {
     if (role === "admin") showList(); else { leave(); location.hash = ""; }
